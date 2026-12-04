@@ -8,9 +8,11 @@ MixCommandProcessor::MixCommandProcessor()
                                        .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       Thread ("MIX Command brain"),
       apvts (*this, nullptr, "MixCommand",
-             { std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "abRef", 1 }, "Reference A/B", false) })
+             { std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "abRef", 1 }, "Reference A/B", false),
+               std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "monoListen", 2 }, "Mono Listen", false) })
 {
     pAB = apvts.getRawParameterValue ("abRef");
+    pMono = apvts.getRawParameterValue ("monoListen");
     analyzer.prepare (48000.0);
     pushTarget();
     startThread (juce::Thread::Priority::low);
@@ -53,6 +55,7 @@ void MixCommandProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
             if (auto b = pos->getBpm()) hostBpm = *b;
             hostPlaying = pos->getIsPlaying();
             if (auto ts = pos->getTimeSignature()) { hostNum = ts->numerator; hostDen = ts->denominator; }
+            if (auto p = pos->getPpqPosition()) hostPpq = *p;
         }
 
     float* L = buffer.getWritePointer (0);
@@ -88,6 +91,10 @@ void MixCommandProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     }
     else refMix.skip (total);
     audioUsingRef = false;
+
+    // MONO listen: check the master folded to mono
+    if (R && pMono->load() > 0.5f)
+        for (int i = 0; i < total; ++i) { const float m = 0.5f * (L[i] + R[i]); L[i] = R[i] = m; }
 }
 
 // ---------------------------------------------------------------------------
@@ -104,8 +111,8 @@ void MixCommandProcessor::step (double dt)
     { std::lock_guard<std::mutex> lk (snapMutex); cur = masterSnap; }
     link.commandHeartbeat (commandId);
     HostInfo h;
-    h.bpm = hostBpm.load(); h.playing = hostPlaying.load(); h.num = hostNum.load(); h.den = hostDen.load();
-    brain.tick (cur.post, cur.lufsPost, h, dt);
+    h.bpm = hostBpm.load(); h.playing = hostPlaying.load(); h.num = hostNum.load(); h.den = hostDen.load(); h.ppq = hostPpq.load();
+    brain.tick (cur.pre, cur.preSide, cur.lufsPost, h, dt);
 }
 
 void MixCommandProcessor::run()
@@ -237,6 +244,7 @@ void MixCommandProcessor::getStateInformation (juce::MemoryBlock& dest)
     state.setProperty ("useRef", useReference.load(), nullptr);
     state.setProperty ("view", viewMode, nullptr);
     state.setProperty ("bars", captureBars, nullptr);
+    state.setProperty ("keepLoud", keepLoudness, nullptr);
     {
         const juce::ScopedLock sl (refLock);
         state.setProperty ("refPath", refOwner ? refOwner->path : juce::String(), nullptr);
@@ -254,6 +262,8 @@ void MixCommandProcessor::setStateInformation (const void* data, int size)
     useReference = (bool) state.getProperty ("useRef", false);
     viewMode = juce::jlimit (0, 2, (int) state.getProperty ("view", 1));
     captureBars = juce::jlimit (1, 64, (int) state.getProperty ("bars", 8));
+    keepLoudness = (bool) state.getProperty ("keepLoud", true);
+    brain.setKeepLoudness (keepLoudness);
     const juce::File f (state.getProperty ("refPath").toString());
     if (f.existsAsFile()) loadReference (f);
     pushTarget();

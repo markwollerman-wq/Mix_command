@@ -212,6 +212,7 @@ void SpectralGraph::paint (juce::Graphics& g)
         if (st >= 0)
         {
             if (ui.zoneClash[z] >= 0.2f) why = ui.zoneClash[z] >= 0.5f ? "clash" : "some overlap";
+            else if (ui.zoneMono[z] < -3.5f) why = juce::String (ui.zoneMono[z], 1) + " dB in mono";
             else if (std::abs (ui.zoneDev[z]) >= 2.5f) why = (ui.zoneDev[z] > 0 ? "+" : "") + juce::String (ui.zoneDev[z], 1) + " dB vs target";
             else why = "OK";
         }
@@ -222,7 +223,178 @@ void SpectralGraph::paint (juce::Graphics& g)
 }
 
 // ---------------------------------------------------------------------------
-// Fix list
+// Arrangement strip
+// ---------------------------------------------------------------------------
+juce::Rectangle<float> ArrangementStrip::barsArea() const
+{
+    return getLocalBounds().toFloat().reduced (10.0f, 0.0f).withTrimmedTop (28.0f).withTrimmedBottom (6.0f);
+}
+
+float ArrangementStrip::xOfBar (float bar) const
+{
+    const auto a = barsArea();
+    return a.getX() + (bar - (float) ui.firstBar) / (float) std::max (1, nBars()) * a.getWidth();
+}
+
+int ArrangementStrip::barAt (float x) const
+{
+    const auto a = barsArea();
+    return ui.firstBar + juce::jlimit (0, std::max (0, nBars() - 1), (int) ((x - a.getX()) / a.getWidth() * (float) nBars()));
+}
+
+int ArrangementStrip::sectionAt (int bar) const
+{
+    for (size_t i = 0; i < ui.sections.size(); ++i)
+        if (bar >= ui.sections[i].start && bar < ui.sections[i].end) return (int) i;
+    return -1;
+}
+
+static juce::Colour sectionColour (const juce::String& label)
+{
+    if (label.startsWith ("Drop")) return Colours::neon;
+    if (label.startsWith ("Breakdown") || label.startsWith ("Break")) return juce::Colour (0xff35c8ff);
+    if (label.startsWith ("Build")) return Colours::yellow;
+    if (label.startsWith ("Intro") || label.startsWith ("Outro")) return Colours::textDim;
+    return juce::Colour (0xffb36bff);
+}
+
+void ArrangementStrip::paint (juce::Graphics& g)
+{
+    drawGlossPanel (g, getLocalBounds().toFloat(), 8.0f);
+    g.setColour (Colours::neon);
+    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.drawText ("ARRANGEMENT", 12, 6, 110, 16, juce::Justification::centredLeft);
+    g.setColour (Colours::text);
+    g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+    if (ui.learning)
+        g.drawText ((ui.quickCapture ? "Capturing... bar " : "Learning... bar ") + juce::String (ui.learnBars)
+                        + (ui.learnMaxBars > 0 ? " of " + juce::String (ui.learnMaxBars) : juce::String (" - stop the transport or press STOP when the song ends")),
+                    124, 6, 560, 16, juce::Justification::centredLeft);
+    else if (ui.hasLearn)
+    {
+        const auto col = ui.stabilityPred >= 90 ? Colours::green : ui.stabilityPred >= 75 ? Colours::yellow : Colours::red;
+        g.drawText ("Stability " + juce::String (juce::roundToInt (ui.stability)) + "%", 124, 6, 110, 16, juce::Justification::centredLeft);
+        g.setColour (col);
+        g.drawText (juce::String (juce::CharPointer_UTF8 ("\xe2\x86\x92 ")) + juce::String (juce::roundToInt (ui.stabilityPred)) + "% after Auto Balance", 226, 6, 220, 16, juce::Justification::centredLeft);
+    }
+
+    const auto a = barsArea();
+    if (! ui.hasLearn || nBars() == 0)
+    {
+        g.setColour (Colours::textDim);
+        g.setFont (juce::FontOptions (13.0f));
+        if (! ui.learning)
+            g.drawText ("Press LEARN TRACK and play the song from start to end - or CAPTURE a few bars", a.toNearestInt(), juce::Justification::centred);
+        return;
+    }
+    const float secH = a.getHeight() - 16.0f;
+    for (size_t i = 0; i < ui.sections.size(); ++i)
+    {
+        const auto& s = ui.sections[i];
+        auto r = juce::Rectangle<float> (xOfBar ((float) s.start), a.getY(), xOfBar ((float) s.end) - xOfBar ((float) s.start), secH).reduced (1.0f, 0.0f);
+        const auto c = sectionColour (s.label);
+        g.setColour (c.withAlpha (s.locked ? 0.07f : 0.18f));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (c.withAlpha ((int) i == selectedSection ? 1.0f : 0.55f));
+        g.drawRoundedRectangle (r, 4.0f, (int) i == selectedSection ? 2.0f : 1.0f);
+        g.setColour (s.locked ? Colours::textDim : Colours::text);
+        g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
+        juce::String t = (s.locked ? "LOCKED  " : "") + s.label;
+        g.drawFittedText (t, r.reduced (4.0f, 2.0f).toNearestInt(), juce::Justification::topLeft, 1, 0.6f);
+        if (r.getWidth() > 60 && ! s.locked)
+        {
+            g.setColour (s.redBars ? Colours::red : Colours::green);
+            g.setFont (juce::FontOptions (10.5f));
+            g.drawFittedText (s.redBars ? juce::String (s.redBars) + " red" : juce::String ("clean"), r.reduced (4.0f, 2.0f).toNearestInt(), juce::Justification::bottomLeft, 1, 0.6f);
+        }
+    }
+    // red spots (only problems are marked)
+    const float bw = a.getWidth() / (float) nBars();
+    for (int i = 0; i < nBars(); ++i)
+        if (ui.barStatus[(size_t) i] == 2)
+        {
+            const float cx = a.getX() + (i + 0.5f) * bw, cy = a.getBottom() - 7.0f;
+            const float rad = std::clamp (bw * 0.35f, 2.0f, 4.5f);
+            g.setColour (Colours::red.withAlpha (0.3f));
+            g.fillEllipse (cx - rad * 1.8f, cy - rad * 1.8f, rad * 3.6f, rad * 3.6f);
+            g.setColour (Colours::red);
+            g.fillEllipse (cx - rad, cy - rad, rad * 2, rad * 2);
+        }
+    // playhead
+    const float bar = (float) (ui.hostBeat / std::max (0.25f, ui.beatsPerBar));
+    if (bar >= ui.firstBar && bar <= ui.firstBar + nBars())
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.8f));
+        g.drawVerticalLine ((int) xOfBar (bar), a.getY() - 2, a.getBottom());
+    }
+    if (dragIdx > 0 && dragBar >= 0)
+    {
+        g.setColour (Colours::neon);
+        g.fillRect (xOfBar ((float) dragBar) - 1.0f, a.getY() - 3, 2.0f, a.getHeight() + 3);
+    }
+}
+
+void ArrangementStrip::mouseDown (const juce::MouseEvent& e)
+{
+    if (! ui.hasLearn || nBars() == 0 || ! barsArea().expanded (0, 4).contains (e.position)) return;
+    dragIdx = -1;
+    for (size_t i = 1; i < ui.sections.size(); ++i)
+        if (std::abs (e.position.x - xOfBar ((float) ui.sections[i].start)) < 5.0f && ! e.mods.isPopupMenu()) { dragIdx = (int) i; dragBar = ui.sections[i].start; return; }
+    const int bar = barAt (e.position.x);
+    const int idx = sectionAt (bar);
+    selectedSection = idx;
+    repaint();
+    if (idx < 0 || ! e.mods.isPopupMenu()) return;
+    const auto& s = ui.sections[(size_t) idx];
+    juce::PopupMenu m;
+    m.addSectionHeader (s.label + " - bars " + juce::String (s.start - ui.firstBar + 1) + "-" + juce::String (s.end - ui.firstBar));
+    m.addItem (1, "Rename...");
+    m.addItem (2, "Split at bar " + juce::String (bar - ui.firstBar + 1), bar > s.start && bar < s.end);
+    m.addItem (3, "Merge with next section", idx + 1 < (int) ui.sections.size());
+    m.addItem (4, s.locked ? "Unlock (allow fixes here)" : "Lock (don't touch this section)");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                     [this, idx, bar] (int r)
+                     {
+                         if (r == 1 && onRename) onRename (idx);
+                         if (r == 2 && onSplit) onSplit (idx, bar);
+                         if (r == 3 && onMerge) onMerge (idx);
+                         if (r == 4 && onLock) onLock (idx);
+                     });
+}
+
+void ArrangementStrip::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragIdx <= 0) return;
+    dragBar = juce::roundToInt ((e.position.x - barsArea().getX()) / barsArea().getWidth() * (float) nBars()) + ui.firstBar;
+    repaint();
+}
+
+void ArrangementStrip::mouseUp (const juce::MouseEvent&)
+{
+    if (dragIdx > 0 && dragBar >= 0 && onMove && dragBar != ui.sections[(size_t) dragIdx].start) onMove (dragIdx, dragBar);
+    dragIdx = -1; dragBar = -1;
+    repaint();
+}
+
+void ArrangementStrip::mouseMove (const juce::MouseEvent& e)
+{
+    if (! ui.hasLearn || nBars() == 0 || ! barsArea().contains (e.position)) { setTooltip ({}); return; }
+    const int bar = barAt (e.position.x);
+    const int i = bar - ui.firstBar;
+    const int sec = sectionAt (bar);
+    juce::String t = "Bar " + juce::String (i + 1);
+    if (sec >= 0) t << "  -  " << ui.sections[(size_t) sec].label;
+    if (i >= 0 && i < (int) ui.barIssue.size() && ui.barIssue[(size_t) i].isNotEmpty())
+    {
+        t << "\n" << ui.barIssue[(size_t) i];
+        if (ui.barStatus[(size_t) i] == 2) t << (ui.barPred[(size_t) i] < 2 ? "\nFixed by the plan" : "\nStill red after the plan - check by hand");
+    }
+    t << "\nRight-click: rename, split, merge, lock. Drag a boundary to move it.";
+    setTooltip (t);
+}
+
+// ---------------------------------------------------------------------------
+// Fix list (two lines: what + do it yourself)
 // ---------------------------------------------------------------------------
 void FixList::setItems (const std::vector<FixItem>& it, const juce::String& emptyText)
 {
@@ -250,29 +422,33 @@ void FixList::paint (juce::Graphics& g)
         {
             g.setColour (Colours::edge);
             g.drawRoundedRectangle (box, 3.0f, 1.2f);
-            if (it.ticked)
-            {
-                g.setColour (Colours::neon);
-                g.fillRoundedRectangle (box.reduced (3.0f), 2.0f);
-            }
+            if (it.ticked) { g.setColour (Colours::neon); g.fillRoundedRectangle (box.reduced (3.0f), 2.0f); }
         }
         auto pill = r.removeFromLeft (44).withSizeKeepingCentre (38, 16).toFloat();
-        const auto c = Colours::status (it.status);
+        const auto c = it.kind == FixItem::Makeup ? Colours::textDim : Colours::status (it.status);
         g.setColour (c.withAlpha (0.18f));
         g.fillRoundedRectangle (pill, 8.0f);
         g.setColour (c);
         g.setFont (juce::FontOptions (10.5f, juce::Font::bold));
-        g.drawText (it.status >= 2 ? "RED" : it.status == 1 ? "YEL" : "GRN", pill.toNearestInt(), juce::Justification::centred);
+        g.drawText (it.kind == FixItem::Makeup ? "GAIN" : it.status >= 2 ? "RED" : it.status == 1 ? "YEL" : "GRN", pill.toNearestInt(), juce::Justification::centred);
         if (it.applied && it.kind != FixItem::None)
         {
-            auto ap = r.removeFromRight (86);
+            auto ap = r.removeFromRight (80);
             g.setColour (Colours::green);
             g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
             g.drawText ("APPLIED", ap, juce::Justification::centred);
         }
+        auto top = r.reduced (6, 0).removeFromTop (rowH / 2 + 2).withTrimmedTop (3);
+        auto bot = r.reduced (6, 0).withTrimmedTop (rowH / 2 + 1);
         g.setColour (it.kind == FixItem::None ? Colours::textDim : Colours::text);
-        g.setFont (juce::FontOptions (13.0f, it.cat == FixItem::Clash ? juce::Font::bold : juce::Font::plain));
-        g.drawFittedText (it.text, r.reduced (6, 0), juce::Justification::centredLeft, 1, 0.8f);
+        g.setFont (juce::FontOptions (13.0f, (it.cat == FixItem::Clash || it.cat == FixItem::Duck) ? juce::Font::bold : juce::Font::plain));
+        g.drawFittedText (it.text, top, juce::Justification::centredLeft, 1, 0.75f);
+        juce::String sub;
+        if (it.where.isNotEmpty()) sub << "[" << it.where << "]  ";
+        if (it.diy.isNotEmpty()) sub << "Do it yourself: " << it.diy;
+        g.setColour (Colours::textDim);
+        g.setFont (juce::FontOptions (11.5f));
+        g.drawFittedText (sub, bot, juce::Justification::centredLeft, 1, 0.7f);
     }
 }
 
@@ -290,16 +466,19 @@ void FixList::mouseDown (const juce::MouseEvent& e)
 void FixList::mouseMove (const juce::MouseEvent& e)
 {
     const int i = e.y / rowH;
-    setTooltip (i >= 0 && i < (int) items.size() ? items[(size_t) i].text : juce::String());
+    if (i < 0 || i >= (int) items.size()) { setTooltip ({}); return; }
+    const auto& it = items[(size_t) i];
+    setTooltip (it.text + (it.diy.isNotEmpty() ? "\n\nDo it yourself: " + it.diy : juce::String()) + (it.where.isNotEmpty() ? "\nFrom: " + it.where : juce::String()));
 }
 
 // ---------------------------------------------------------------------------
 void ScoreDisplay::setScore (const UiState& u)
 {
     score = u.score; signal = u.hasSignal;
-    setTooltip ("Clashes " + juce::String (juce::roundToInt (u.scoreMask)) + "% (x50%)\n"
-                "Tonal match " + juce::String (juce::roundToInt (u.scoreTone)) + "% (x30%)\n"
-                "Level balance " + juce::String (juce::roundToInt (u.scoreLevel)) + "% (x20%)");
+    setTooltip ("Clashes " + juce::String (juce::roundToInt (u.scoreMask)) + "% (x40%)\n"
+                "Tonal match " + juce::String (juce::roundToInt (u.scoreTone)) + "% (x25%)\n"
+                "Mono " + juce::String (juce::roundToInt (u.scoreMono)) + "% (x20%)\n"
+                "Level balance " + juce::String (juce::roundToInt (u.scoreLevel)) + "% (x15%)");
     repaint();
 }
 
@@ -345,10 +524,7 @@ MixCommandEditor::MixCommandEditor (MixCommandProcessor& p) : AudioProcessorEdit
     {
         chooser = std::make_unique<juce::FileChooser> ("Choose a reference track", juce::File(), "*.wav;*.aif;*.aiff;*.mp3;*.flac");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [this] (const juce::FileChooser& fc)
-                              {
-                                  if (fc.getResult().existsAsFile()) proc.loadReference (fc.getResult());
-                              });
+                              [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) proc.loadReference (fc.getResult()); });
     };
     addChildComponent (loadRefButton);
     refLabel.setFont (juce::FontOptions (12.0f));
@@ -360,45 +536,63 @@ MixCommandEditor::MixCommandEditor (MixCommandProcessor& p) : AudioProcessorEdit
     abAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "abRef", abButton);
     addChildComponent (abButton);
 
-    bpmLabel.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-    bpmLabel.setColour (juce::Label::textColourId, Colours::textDim);
-    bpmLabel.setJustificationType (juce::Justification::centredRight);
-    addAndMakeVisible (bpmLabel);
+    monoButton.setClickingTogglesState (true);
+    monoButton.setTooltip ("Listen to the master in mono: if nothing disappears, the mix holds up everywhere");
+    monoAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.apvts, "monoListen", monoButton);
+    addAndMakeVisible (monoButton);
     addAndMakeVisible (scoreDisplay);
 
     tiles.onSelect = [this] (uint64_t id) { selectedId = id; };
     addAndMakeVisible (tiles);
-    addAndMakeVisible (graph);
 
-    auto setupView = [this] (juce::TextButton& b, int mode)
+    strip.onRename = [this] (int idx)
     {
-        b.setClickingTogglesState (false);
-        b.onClick = [this, mode] { proc.viewMode = mode; };
-        addAndMakeVisible (b);
+        if (idx < 0 || idx >= (int) ui.sections.size()) return;
+        auto* w = new juce::AlertWindow ("Rename section", "", juce::MessageBoxIconType::NoIcon, this);
+        w->addTextEditor ("name", ui.sections[(size_t) idx].label);
+        w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, w, idx] (int r)
+        {
+            if (r == 1) proc.getBrain().renameSection (idx, w->getTextEditorContents ("name"));
+        }), true);
     };
-    setupView (viewPre, 0); setupView (viewPost, 1); setupView (viewBoth, 2);
+    strip.onSplit = [this] (int idx, int bar) { proc.getBrain().splitSection (idx, bar); };
+    strip.onMerge = [this] (int idx) { proc.getBrain().mergeWithNext (idx); };
+    strip.onLock  = [this] (int idx) { proc.getBrain().toggleLock (idx); };
+    strip.onMove  = [this] (int idx, int bar) { proc.getBrain().moveBoundary (idx, bar); };
+    addAndMakeVisible (strip);
 
+    learnButton.setTooltip ("Play the whole song: MIX Command learns every bar and finds the sections");
+    learnButton.onClick = [this] { if (ui.learning) proc.getBrain().stopLearn(); else proc.getBrain().startLearn (0); };
     for (int b : { 4, 8, 16 }) barsBox.addItem (juce::String (b) + " bars", b);
     barsBox.setSelectedId (proc.captureBars, juce::dontSendNotification);
     barsBox.onChange = [this] { proc.captureBars = barsBox.getSelectedId(); };
-    addAndMakeVisible (barsBox);
+    captureButton.setTooltip ("Quick check: learn just a few bars as one section");
+    captureButton.onClick = [this] { if (ui.learning) proc.getBrain().stopLearn(); else proc.getBrain().startLearn (proc.captureBars); };
+    addAndMakeVisible (learnButton); addAndMakeVisible (barsBox); addAndMakeVisible (captureButton);
 
-    captureButton.onClick = [this]
-    {
-        if (ui.capturing) proc.getBrain().cancelCapture();
-        else proc.getBrain().startCapture (proc.captureBars);
-    };
+    addAndMakeVisible (graph);
+    auto setupView = [this] (juce::TextButton& b, int mode) { b.onClick = [this, mode] { proc.viewMode = mode; }; addAndMakeVisible (b); };
+    setupView (viewPre, 0); setupView (viewPost, 1); setupView (viewBoth, 2);
+
     applySelButton.onClick = [this] { proc.getBrain().apply (selectedId, true); };
-    applyAllButton.onClick = [this] { proc.getBrain().apply (selectedId, false); };
+    applyBusButton.onClick = [this] { proc.getBrain().apply (selectedId, false); };
     undoButton.onClick = [this] { proc.getBrain().undo (selectedId); };
-    for (auto* b : { &captureButton, &applySelButton, &applyAllButton, &undoButton }) addAndMakeVisible (b);
+    keepLoudButton.setClickingTogglesState (true);
+    keepLoudButton.setToggleState (proc.keepLoudness, juce::dontSendNotification);
+    keepLoudButton.setTooltip ("Add back the level the fixes take out, so your limiter is hit just as hard");
+    keepLoudButton.onClick = [this] { proc.keepLoudness = keepLoudButton.getToggleState(); proc.getBrain().setKeepLoudness (proc.keepLoudness); };
+    autoButton.setTooltip ("Apply every bus's plan in one go (locked sections are left alone)");
+    autoButton.onClick = [this] { proc.getBrain().autoBalance(); };
+    for (auto* b : { &applySelButton, &applyBusButton, &undoButton, &keepLoudButton, &autoButton }) addAndMakeVisible (b);
 
     selectedLabel.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     selectedLabel.setColour (juce::Label::textColourId, Colours::text);
     addAndMakeVisible (selectedLabel);
-    captureInfoLabel.setFont (juce::FontOptions (11.5f));
-    captureInfoLabel.setColour (juce::Label::textColourId, Colours::textDim);
-    addAndMakeVisible (captureInfoLabel);
+    infoLabel.setFont (juce::FontOptions (11.5f));
+    infoLabel.setColour (juce::Label::textColourId, Colours::textDim);
+    addAndMakeVisible (infoLabel);
 
     fixList.onToggle = [this] (int i, bool on) { proc.getBrain().setTicked (selectedId, i, on); };
     fixView.setViewedComponent (&fixList, false);
@@ -407,7 +601,7 @@ MixCommandEditor::MixCommandEditor (MixCommandProcessor& p) : AudioProcessorEdit
 
     targetBox.setSelectedId (proc.getUseReference() ? 100 : proc.getGenre() + 1, juce::dontSendNotification);
     refreshTargetControls();
-    setSize (1100, 720);
+    setSize (1100, 840);
     startTimerHz (25);
 }
 
@@ -416,11 +610,8 @@ MixCommandEditor::~MixCommandEditor() { setLookAndFeel (nullptr); }
 void MixCommandEditor::refreshTargetControls()
 {
     const bool r = proc.getUseReference();
-    loadRefButton.setVisible (r);
-    refLabel.setVisible (r);
-    abButton.setVisible (r);
-    levelsBox.setVisible (r);
-    levelsLabel.setVisible (r);
+    loadRefButton.setVisible (r); refLabel.setVisible (r); abButton.setVisible (r);
+    levelsBox.setVisible (r); levelsLabel.setVisible (r);
     levelsBox.setSelectedId (proc.getGenre() + 1, juce::dontSendNotification);
 }
 
@@ -434,34 +625,40 @@ void MixCommandEditor::paint (juce::Graphics& g)
     g.setColour (Colours::textDim);
     g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
     g.drawText ("TARGET", 290, 8, 80, 14, juce::Justification::centredLeft);
-    drawGlossPanel (g, juce::Rectangle<float> (8.0f, 520.0f, (float) getWidth() - 16.0f, 192.0f), 8.0f);
+    if (ui.bpm > 0) g.drawText (juce::String (ui.bpm, 1) + " BPM", 836, 8, 90, 14, juce::Justification::centredLeft);
+    drawGlossPanel (g, juce::Rectangle<float> (8.0f, 560.0f, (float) getWidth() - 16.0f, 272.0f), 8.0f);
 }
 
 void MixCommandEditor::resized()
 {
     targetBox.setBounds (290, 24, 180, 30);
     loadRefButton.setBounds (480, 24, 140, 30);
-    refLabel.setBounds (626, 8, 200, 18);
+    refLabel.setBounds (626, 6, 200, 18);
     levelsLabel.setBounds (626, 30, 84, 22);
-    levelsBox.setBounds (706, 26, 130, 26);
-    abButton.setBounds (846, 24, 80, 30);
-    bpmLabel.setBounds (840, 34, 90, 20);
+    levelsBox.setBounds (706, 26, 120, 26);
+    abButton.setBounds (760, 4, 66, 20);
+    monoButton.setBounds (836, 26, 80, 28);
     scoreDisplay.setBounds (940, 6, 148, 56);
 
     tiles.setBounds (8, 68, getWidth() - 16, 54);
-    graph.setBounds (8, 128, getWidth() - 16, 386);
-    viewPre.setBounds (getWidth() - 186, 136, 54, 22);
-    viewPost.setBounds (getWidth() - 128, 136, 54, 22);
-    viewBoth.setBounds (getWidth() - 70, 136, 54, 22);
+    strip.setBounds (8, 128, getWidth() - 16, 88);
+    learnButton.setBounds (getWidth() - 376, 132, 130, 22);
+    barsBox.setBounds (getWidth() - 238, 132, 86, 22);
+    captureButton.setBounds (getWidth() - 146, 132, 126, 22);
 
-    selectedLabel.setBounds (20, 528, 420, 24);
-    captureInfoLabel.setBounds (20, 550, 420, 16);
-    barsBox.setBounds (446, 530, 90, 30);
-    captureButton.setBounds (542, 530, 150, 30);
-    applySelButton.setBounds (700, 530, 140, 30);
-    applyAllButton.setBounds (846, 530, 110, 30);
-    undoButton.setBounds (962, 530, 120, 30);
-    fixView.setBounds (16, 570, getWidth() - 32, 136);
+    graph.setBounds (8, 222, getWidth() - 16, 332);
+    viewPre.setBounds (getWidth() - 186, 230, 54, 22);
+    viewPost.setBounds (getWidth() - 128, 230, 54, 22);
+    viewBoth.setBounds (getWidth() - 70, 230, 54, 22);
+
+    selectedLabel.setBounds (20, 568, 400, 24);
+    infoLabel.setBounds (20, 590, 400, 16);
+    applySelButton.setBounds (430, 570, 130, 30);
+    applyBusButton.setBounds (566, 570, 104, 30);
+    undoButton.setBounds (676, 570, 92, 30);
+    keepLoudButton.setBounds (774, 570, 130, 30);
+    autoButton.setBounds (910, 570, 172, 30);
+    fixView.setBounds (16, 612, getWidth() - 32, 214);
     fixList.setSize (fixView.getWidth() - 10, fixList.preferredHeight());
 }
 
@@ -473,45 +670,46 @@ void MixCommandEditor::timerCallback()
     if (! found) selectedId = ui.modules.empty() ? 0 : ui.modules.front().id;
 
     tiles.setData (ui.modules, selectedId);
+    strip.setData (ui);
     graph.setData (ui, selectedId, proc.viewMode);
     scoreDisplay.setScore (ui);
     viewPre.setToggleState (proc.viewMode == 0, juce::dontSendNotification);
     viewPost.setToggleState (proc.viewMode == 1, juce::dontSendNotification);
     viewBoth.setToggleState (proc.viewMode == 2, juce::dontSendNotification);
-    bpmLabel.setText (ui.bpm > 0 ? juce::String (ui.bpm, 1) + " BPM" : juce::String(), juce::dontSendNotification);
     if (proc.getUseReference()) refLabel.setText (proc.getReferenceStatus(), juce::dontSendNotification);
+    repaint (836, 8, 90, 14);
+
+    learnButton.setButtonText (ui.learning && ! ui.quickCapture ? "STOP LEARNING" : "LEARN TRACK");
+    learnButton.setToggleState (ui.learning && ! ui.quickCapture, juce::dontSendNotification);
+    captureButton.setButtonText (ui.learning && ui.quickCapture ? "CANCEL" : "CAPTURE");
+    captureButton.setToggleState (ui.learning && ui.quickCapture, juce::dontSendNotification);
+    learnButton.setEnabled (! (ui.learning && ui.quickCapture));
+    captureButton.setEnabled (! (ui.learning && ! ui.quickCapture));
 
     const ModuleView* sel = nullptr;
     for (auto& m : ui.modules) if (m.id == selectedId) sel = &m;
     if (sel)
         selectedLabel.setText ("SELECTED: " + juce::String (juce::CharPointer_UTF8 (sel->r.name), 32).toUpperCase() + "  -  "
-                               + roleInfo (sel->r.roleId).name + (sel->r.allowCommand ? "" : "  (Allow Command is OFF)"),
-                               juce::dontSendNotification);
+                               + roleInfo (sel->r.roleId).name + (sel->r.allowCommand ? "" : "  (Allow Command is OFF)"), juce::dontSendNotification);
     else selectedLabel.setText ("SELECTED: none", juce::dontSendNotification);
-
-    if (ui.capturing)
-        captureButton.setButtonText ("CANCEL " + juce::String (juce::roundToInt (ui.captureProgress * 100)) + "%");
-    else captureButton.setButtonText ("CAPTURE " + juce::String (proc.captureBars) + " BARS");
-    captureButton.setToggleState (ui.capturing, juce::dontSendNotification);
-
-    juce::String info = ui.capturing ? "Capturing - keep the section playing (" + juce::String (ui.captureSeconds, 1) + " s)"
-                                     : (ui.hasCapture ? ui.captureInfo + "  -  target: " + ui.targetName
-                                                      : "Target: " + ui.targetName);
-    captureInfoLabel.setText (info, juce::dontSendNotification);
+    infoLabel.setText ((ui.hasLearn ? ui.learnInfo + "  -  " : juce::String()) + "target: " + ui.targetName
+                           + (ui.makeupDb > 0 ? "  -  make-up +" + juce::String (ui.makeupDb, 1) + " dB" : juce::String()),
+                       juce::dontSendNotification);
 
     std::vector<FixItem> items;
-    juce::String empty = "Loop your drop and press CAPTURE to get fixes for every bus.";
+    juce::String empty = "Press LEARN TRACK and play the song through (or CAPTURE a few bars) to get fixes for every bus.";
     if (sel)
     {
         auto it = ui.plans.find (sel->id);
         if (it != ui.plans.end()) items = it->second;
-        else if (ui.hasCapture) empty = "This bus wasn't playing during the capture - capture again with it playing.";
+        else if (ui.hasLearn) empty = "This bus wasn't playing while MIX Command learned - learn again with it playing.";
     }
     fixList.setItems (items, empty);
     fixList.setSize (fixView.getWidth() - 10, fixList.preferredHeight());
     const bool hasPlan = ! items.empty();
     applySelButton.setEnabled (hasPlan && sel);
-    applyAllButton.setEnabled (hasPlan && sel);
+    applyBusButton.setEnabled (hasPlan && sel);
+    autoButton.setEnabled (! ui.plans.empty());
     undoButton.setEnabled (sel && sel->undoDepth > 0);
     undoButton.setButtonText (sel && sel->undoDepth > 0 ? "UNDO (" + juce::String (sel->undoDepth) + ")" : "UNDO");
 }

@@ -18,7 +18,7 @@ struct ReferenceData
 class MixCommandProcessor : public juce::AudioProcessor, private juce::Thread
 {
 public:
-    static constexpr int kBuild = 100;
+    static constexpr int kBuild = 150;
 
     MixCommandProcessor();
     ~MixCommandProcessor() override;
@@ -60,6 +60,7 @@ public:
 
     int viewMode = 1;          // 0 pre, 1 post, 2 both
     int captureBars = 8;
+    bool keepLoudness = true;
 
     void brainTickForTest (double dt);   // run one brain step synchronously
 
@@ -79,6 +80,7 @@ private:
     std::atomic<double> hostBpm { 120.0 };
     std::atomic<bool> hostPlaying { false };
     std::atomic<int> hostNum { 4 }, hostDen { 4 };
+    std::atomic<double> hostPpq { 0 };
 
     std::atomic<int> genreIndex { 1 };
     std::atomic<bool> useReference { false };
@@ -97,6 +99,7 @@ private:
     juce::AudioBuffer<float> inCopy;
 
     std::atomic<float>* pAB = nullptr;
+    std::atomic<float>* pMono = nullptr;
     void installReference (std::unique_ptr<ReferenceData>);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixCommandProcessor)

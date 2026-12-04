@@ -5,7 +5,7 @@
 
 namespace woller
 {
-constexpr int kNumGenres = 6;
+constexpr int kNumGenres = 11;
 constexpr int kNumAnchors = 11;
 inline const float* anchorFreqs()
 {
@@ -49,6 +49,21 @@ inline const GenreProfile& genre (int i)
         { "Tech House", 124, 128, { -8, -1, 0, -2, -7, -10, -13, -16, -18, -22, -34 },
           { 0, 1, -1, 0, 0 }, { { RoleHats, 1.5f }, { RolePerc, 1.5f }, { 0, 0 }, { 0, 0 } },
           { 6, 6, 5, 4.5f, 4, 3 }, 120, false, true },
+        { "Dubstep", 140, 140, { -4, 1, 1, -2, -5, -8, -11, -14, -17, -22, -34 },
+          { 0, 0, -2, 0, 0 }, { { RoleClap, 3.0f }, { RoleGrowl, 2.0f }, { RoleRiddimBass, 1.0f }, { RoleSubBass, 1.0f } },
+          { 6, 6, 5, 4.5f, 4, 3 }, 120, false, true },
+        { "Riddim", 140, 150, { -4, 1, 1, -1, -4, -7, -10, -13, -17, -22, -34 },
+          { 0, -1, -3, 0, 0 }, { { RoleRiddimBass, 3.0f }, { RoleSubBass, 1.0f }, { RoleClap, 2.0f }, { 0, 0 } },
+          { 6, 6, 4.5f, 4, 3.5f, 3 }, 120, false, true },
+        { "Drum & Bass", 170, 175, { -6, 0, 0, -2, -6, -9, -12, -14, -17, -21, -32 },
+          { 0, 1, -1, 0, 0 }, { { RoleClap, 2.0f }, { RoleReese, 1.5f }, { RoleSubBass, 1.0f }, { 0, 0 } },
+          { 6, 6, 5, 4.5f, 4, 3 }, 120, false, true },
+        { "Trance", 136, 140, { -9, -2, -1, -2, -6, -9, -11, -13, -15, -19, -30 },
+          { -1, 0, 1, 0, 0 }, { { RoleLead, 1.5f }, { RolePad, 2.0f }, { RoleArp, 1.0f }, { 0, 0 } },
+          { 6, 6, 5, 4.5f, 4, 3 }, 100, false, false },
+        { "Hardstyle", 150, 155, { -6, 0, 1, -1, -5, -9, -12, -14, -16, -21, -33 },
+          { -1, 0, 0, 0, 0 }, { { RoleKickTail, 2.0f }, { RoleLead, 1.5f }, { RoleScreech, 1.0f }, { 0, 0 } },
+          { 6, 6, 5, 4.5f, 4, 3 }, 100, false, false },
     };
     return g[std::clamp (i, 0, kNumGenres - 1)];
 }

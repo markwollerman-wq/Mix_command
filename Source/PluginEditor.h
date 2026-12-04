@@ -16,6 +16,30 @@ private:
     void layout();
 };
 
+// Bars across, auto sections on top, red spots below. Drag a boundary to move it;
+// right-click a section to rename, split, merge or lock it.
+class ArrangementStrip : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    std::function<void (int)> onRename, onMerge, onLock;
+    std::function<void (int, int)> onSplit, onMove;
+    void setData (const woller::UiState& u) { ui = u; repaint(); }
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    int selectedSection = -1;
+private:
+    woller::UiState ui;
+    int dragIdx = -1, dragBar = -1;
+    juce::Rectangle<float> barsArea() const;
+    int nBars() const { return (int) ui.barStatus.size(); }
+    float xOfBar (float bar) const;
+    int barAt (float x) const;
+    int sectionAt (int bar) const;
+};
+
 class SpectralGraph : public juce::Component
 {
 public:
@@ -40,7 +64,7 @@ public:
 private:
     std::vector<woller::FixItem> items;
     juce::String empty;
-    static constexpr int rowH = 28;
+    static constexpr int rowH = 40;
 };
 
 class ScoreDisplay : public juce::Component, public juce::SettableTooltipClient
@@ -68,17 +92,19 @@ private:
     woller::Look look;
     juce::TooltipWindow tooltips { this, 400 };
     juce::ComboBox targetBox, levelsBox, barsBox;
-    juce::TextButton loadRefButton { "LOAD REFERENCE" }, abButton { "A/B REF" };
-    juce::Label refLabel, bpmLabel, levelsLabel, selectedLabel, captureInfoLabel;
+    juce::TextButton loadRefButton { "LOAD REFERENCE" }, abButton { "A/B REF" }, monoButton { "MONO" };
+    juce::Label refLabel, levelsLabel, selectedLabel, infoLabel;
     ScoreDisplay scoreDisplay;
     TileStrip tiles;
+    ArrangementStrip strip;
+    juce::TextButton learnButton { "LEARN TRACK" }, captureButton { "CAPTURE" };
     SpectralGraph graph;
     juce::TextButton viewPre { "PRE" }, viewPost { "POST" }, viewBoth { "BOTH" };
-    juce::TextButton captureButton { "CAPTURE 8 BARS" }, applySelButton { "APPLY SELECTED" }, applyAllButton { "APPLY ALL" },
-                     undoButton { "UNDO" };
+    juce::TextButton applySelButton { "APPLY SELECTED" }, applyBusButton { "APPLY BUS" }, undoButton { "UNDO" },
+                     keepLoudButton { "KEEP LOUDNESS" }, autoButton { "AUTO BALANCE" };
     juce::Viewport fixView;
     FixList fixList;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> abAtt;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> abAtt, monoAtt;
     std::unique_ptr<juce::FileChooser> chooser;
 
     woller::UiState ui;
